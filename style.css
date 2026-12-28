@@ -55,5 +55,6 @@ form{padding:20px 16px calc(20px + env(safe-area-inset-bottom))}form h3{font-siz
 @media (prefers-reduced-motion:no-preference){.balk u,.jaar u{transition:all .25s}}
 .buiten nav,.buiten .maand{display:none}.buiten header{padding:calc(28px + env(safe-area-inset-top)) 0 28px}
 header{padding-top:calc(10px + env(safe-area-inset-top))}
+.wie{display:flex}.wie select[hidden]{display:none}.wie select{padding:10px 6px}
 .tekst{color:var(--groen);font-weight:600;min-height:44px;padding:8px 0}
 .adres{display:flex;gap:8px;align-items:stretch}.adres code{flex:1;min-width:0;overflow-wrap:anywhere;background:var(--bg);border-radius:12px;padding:12px;font-size:13px}.adres .knop{flex:none}

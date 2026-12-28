@@ -44,6 +44,7 @@ function lees_(m) {
     kosten: regels(BLOK.kosten), inkomen: regels(BLOK.inkomen), plan: plan, bank: ofLeeg_(rij(9)[2]),
     jaren: j.slice(0, 12).map(function (x) { return { ink: getal_(x[1]), kost: getal_(x[2]), afl: getal_(x[3]), spaar: getal_(x[4]), uit: getal_(x[5]), saldo: getal_(x[6]) }; }),
     cats: j.slice(19, 35).filter(function (x) { return x[0] !== ''; }).map(function (x) { return { naam: String(x[0]), nu: getal_(x[m + 1]), jaar: getal_(x[13]) }; }),
+    lijst: tab_('Instellingen').getRange('B18:C30').getValues().filter(function (x) { return x[0] >= 2000 && x[0] < 2200 && /^[\w-]{20,}$/.test(x[1]); }).map(function (x) { return { jaar: x[0], id: x[1] }; }),
     catLijst: tab_('Instellingen').getRange('A16:A30').getValues().map(function (x) { return String(x[0]); }).filter(String),
     schulden: schulden, doelen: doelen, extra: ofLeeg_(s[28][2]),
     aanpak: [33, 34].map(function (r) { return { naam: String(s[r - 1][0]), eerst: String(s[r - 1][1]), mnd: s[r - 1][3], rente: ofLeeg_(s[r - 1][5]) }; }),
@@ -318,7 +319,7 @@ function draai(){
   if(bezig||!rij.length)return;bezig=true;var x=rij.shift();
   if(!x.stil)stand(x.fn==='laden'?'Laden…':'Opslaan…',true);
   var g=google.script.run.withSuccessHandler(function(d){
-    bezig=false;if(m<0){m=d.m;$('kies').value=m}
+    bezig=false;if(m<0){m=d.m;$('kies').value=m;var hj=new Date().getFullYear(),hb=(d.lijst||[]).filter(function(y){return y.jaar===hj})[0];if(hb&&d.jaar!==hj&&hb.id!==inst.sheet&&!rij.length){inst.sheet=hb.id;bewaarInst();m=-1;return stuur('laden',[-1])}}
     if(!rij.length){if(d.m===m){D=d;teken()}else rij.push({fn:'laden',a:[m],stil:true})}
     if(x.k)x.k();
     if(!x.stil&&!rij.length)stand(x.fn==='laden'?'':'Opgeslagen');
@@ -332,7 +333,7 @@ function draai(){
   });
   g[x.fn].apply(g,x.a);
 }
-function naar(n){if(m<0||n<0||n>11||n===m)return;m=n;$('kies').value=n;stuur('laden',[n])}
+function naar(n){if(m<0||n===m)return;if(n<0||n>11){if(D)wissel(jaarLijst()[Number(D.jaar)+(n<0?-1:1)],n<0?11:0);return}m=n;$('kies').value=n;stuur('laden',[n])}
 
 /* ---- schermen ---- */
 var ICO={overzicht:'<path d="M4 20V10M10 20V4M16 20v-8M21 20H3"/>',maand:'<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/>',schulden:'<path d="M4 6l6 6 3-3 7 8M20 12v5h-5"/>',sparen:'<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/>'};
@@ -343,7 +344,7 @@ function teken(){
   if(!D)return;
   var ink=som(D.inkomen,'telt'),kost=som(D.kosten,'telt'),plan=som(D.plan,'telt'),saldo=ink-kost-plan;
   $('kop').innerHTML='<div class="groot'+(saldo<0?' min':'')+'"><small>'+(saldo<0?'Tekort':'Over')+' in '+MND[D.m].toLowerCase()+' '+esc(D.jaar)+'</small><b>'+eur(Math.abs(saldo),0)+'</b></div><div class="drie"><div><small>Inkomen</small><span>'+eur(ink,0)+'</span></div><div><small>Alles eruit</small><span>'+eur(kost+plan,0)+'</span></div><div><small>Nog te betalen</small><span>'+eur(openstaand(),0)+'</span></div></div>';
-  $('uit').innerHTML={overzicht:overzicht,maand:maand,schulden:schulden,sparen:sparen}[tab]();
+  tekenJaren();$('uit').innerHTML={overzicht:overzicht,maand:maand,schulden:schulden,sparen:sparen}[tab]();
 }
 function overzicht(){
   var J=D.jaren,top=Math.max.apply(0,J.map(function(x){return Math.max(x.ink,x.uit)}).concat(1));
@@ -355,7 +356,7 @@ function overzicht(){
   if(D.doelen.length)p.push([0,'Sparen: nog '+eur(som(D.doelen,'open'),0)+' te gaan.']);
   h+='<h2>Wat valt op</h2><div class="vlak">'+p.map(function(x){return '<div class="punt'+(x[0]?' let':'')+'">'+x[1]+'</div>'}).join('')+'</div>';
   var c=D.cats.filter(function(x){return x.nu>.005}).sort(function(a,b){return b.nu-a.nu}),mx=c.length?c[0].nu:1;
-  return h+'<h2>Kosten in '+MND[D.m].toLowerCase()+' per categorie</h2><div class="vlak">'+(c.map(function(x){return '<div class="cat"><div><span>'+esc(x.naam)+'</span><b>'+eur(x.nu)+'</b></div><div class="balk"><u style="width:'+(x.nu/mx*100)+'%"></u></div></div>'}).join('')||'<p class="leeg">Nog geen kosten in deze maand.</p>')+'</div><p class="leeg">Ingelogd als '+esc(inst.mail||'jezelf')+'<br><button class="tekst" data-start="inst">Instellingen</button> &nbsp; <button class="tekst" data-start="uit">Uitloggen</button></p>';
+  return h+'<h2>Kosten in '+MND[D.m].toLowerCase()+' per categorie</h2><div class="vlak">'+(c.map(function(x){return '<div class="cat"><div><span>'+esc(x.naam)+'</span><b>'+eur(x.nu)+'</b></div><div class="balk"><u style="width:'+(x.nu/mx*100)+'%"></u></div></div>'}).join('')||'<p class="leeg">Nog geen kosten in deze maand.</p>')+'</div>'+jaarKaart()+'<p class="leeg">Ingelogd als '+esc(inst.mail||'jezelf')+'<br><button class="tekst" data-start="inst">Instellingen</button> &nbsp; <button class="tekst" data-start="uit">Uitloggen</button></p>';
 }
 function regel(x,s){
   var sub=[x.cat&&s==='kosten'?esc(x.cat):'',x.werk!==null&&x.begroot!==null&&x.werk!==x.begroot?'begroot '+eur(x.begroot):''].filter(String).join(' · ');
@@ -455,6 +456,170 @@ document.addEventListener('change',function(e){
 document.addEventListener('input',function(){if($('fout'))$('fout').textContent='';if($('dlg').open&&$('som'))reken()});
 document.addEventListener('submit',function(e){e.preventDefault();uitvoeren(bewaar)});
 $('kies').innerHTML=MND.map(function(x,i){return '<option value="'+i+'">'+x+'</option>'}).join('');
+/* ---- een nieuw jaar maken en tussen jaren wisselen ---- */
+function jaarLijst() {
+  var l = {}; if (D) { (D.lijst || []).forEach(function (x) { l[x.jaar] = x.id; }); l[D.jaar] = inst.sheet; }
+  return l;
+}
+function wissel(id, maandNr) {
+  if (!id || id === inst.sheet) return;
+  if (bezig || rij.length) return stand('Even wachten, er wordt nog opgeslagen.');
+  inst.sheet = id; bewaarInst(); D = null; m = maandNr; if (m >= 0) $('kies').value = m;
+  $('uit').innerHTML = '<p class="leeg">Je budget wordt geladen…</p>'; $('kop').innerHTML = '';
+  stuur('laden', [m]);
+}
+function tekenJaren() {
+  var l = jaarLijst(), j = Object.keys(l).sort(), s = $('jaar');
+  s.hidden = j.length < 2; s.innerHTML = j.map(function (x) { return '<option' + (Number(x) === Number(D.jaar) ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('');
+}
+function jaarKaart() {
+  var n = Number(D.jaar) + 1, nu = new Date();
+  if (jaarLijst()[n]) return '<h2>Volgend jaar</h2><div class="vlak kaart"><p style="margin:0">Budget ' + n + ' staat klaar.</p><div class="rij"><button class="knop vol" data-jaar="open">Openen</button><button class="knop" data-jaar="maak">Opnieuw maken</button></div></div>';
+  var tijd = nu.getFullYear() > D.jaar || (nu.getFullYear() === Number(D.jaar) && nu.getMonth() === 11);
+  return '<h2>Volgend jaar</h2><div class="vlak kaart"><p style="margin:0 0 12px">' + (tijd ? 'Het is tijd voor ' + n + '. ' : '') + 'De app maakt een nieuwe spreadsheet voor ' + n + ' in je Google Drive. Je kosten en inkomsten van december, lopende schulden en spaardoelen gaan mee.</p><button class="knop' + (tijd ? ' vol' : '') + '" style="width:100%" data-jaar="maak">Budget ' + n + ' maken</button></div>';
+}
+/* Wat blijft er na december over? */
+function restSchuld(x) {
+  if (!x.bedrag || !x.mnd) return null;
+  var k = Math.min(x.mnd, 12 - Math.max(0, MND.indexOf(x.start))), i = (x.rente || 0) / 12, pm = x.pm || 0;
+  var open = i ? x.bedrag * Math.pow(1 + i, k) - pm * (Math.pow(1 + i, k) - 1) / i : x.bedrag - pm * k;
+  if (x.betaald) open += pm * k - x.betaald;
+  open = Math.round(open * 100) / 100;
+  return open > .5 ? { bedrag: open, mnd: Math.max(1, x.mnd - k) } : null;
+}
+function restDoel(x) {
+  if (!x.bedrag || !x.mnd || x.open === 0) return null;
+  var k = Math.min(x.mnd, 12 - Math.max(0, MND.indexOf(x.start)));
+  var g = Math.round(((x.begin || 0) + (x.erbij ? x.erbij : (x.pm || 0) * k)) * 100) / 100;
+  return g < x.bedrag - .5 ? { begin: g, mnd: Math.max(1, x.mnd - k) } : null;
+}
+function nieuwJaar() {
+  if (vers()) return; if (bezig || rij.length) return stand('Even wachten, er wordt nog opgeslagen.');
+  var n = Number(D.jaar) + 1, S = [], G = [];
+  D.schulden.forEach(function (x) { var r = restSchuld(x); if (r) S.push([x, r]); });
+  D.doelen.forEach(function (x) { var r = restDoel(x); if (r) G.push([x, r]); });
+  var h = '<p class="som">Je kosten en inkomsten van december worden de begroting voor heel ' + n + '. Vinkjes en werkelijke bedragen beginnen leeg.</p>';
+  function blok(t, l, soort, veldnaam) { return l.length ? '<h2 style="margin-top:8px">' + t + '</h2>' + l.map(function (y, i) { return aan(soort + 'a' + i, esc(y[0].naam), soort === 's' ? 'Meenemen naar ' + n : 'Doel ' + eur(y[0].bedrag), true) + '<div class="twee">' + veld(soort + 'b' + i, veldnaam, toon(soort === 's' ? y[1].bedrag : y[1].begin)) + veld(soort + 'm' + i, 'Maanden over', y[1].mnd, '', 'numeric') + '</div>'; }).join('') : ''; }
+  if (jaarLijst()[n]) h = '<p class="punt let" style="border-radius:12px;margin-bottom:14px">Er is al een budget voor ' + n + '. De app maakt een nieuw bestand en gebruikt dat voortaan. Wat je in het oude ' + n + ' hebt ingevuld, gaat niet mee. Dat bestand blijft in je Drive staan.</p>' + h;
+  h += blok('Lopende schulden', S, 's', 'Nog open') + blok('Lopende spaardoelen', G, 'g', 'Al gespaard');
+  if (S.length || G.length) h += '<p class="leeg" style="padding:0 0 14px">Dit is berekend volgens je plan. Pas het aan als het in het echt anders is.</p>';
+  formulier('Budget ' + n + ' maken', h, function () {
+    function lees2(l, soort) { return l.map(function (y, i) {
+      if (!$(soort + 'a' + i).checked) return null;
+      var b = num(soort + 'b' + i, y[0].naam), k = num(soort + 'm' + i, y[0].naam);
+      if (b === null || b < 0 || (soort === 's' && !b)) throw 'Vul een bedrag in bij ' + y[0].naam + '.';
+      if (!(k >= 1 && k <= 480 && k % 1 === 0)) throw 'Vul een heel aantal maanden in bij ' + y[0].naam + '.';
+      return soort === 's' ? [y[0].naam, b, k, 'Januari', y[0].rente === null ? '' : y[0].rente, y[0].al, '', y[0].min === null ? '' : y[0].min] : [y[0].naam, y[0].bedrag, k, 'Januari', b, ''];
+    }).filter(Boolean); }
+    var s = lees2(S, 's'), g = lees2(G, 'g');
+    bezig = true;
+    maakJaar(n, s, g).then(function (id) { bezig = false; klaar(); wissel(id, 0); stand('Budget ' + n + ' staat klaar in je Google Drive.'); },
+      function (e) { bezig = false; stand(''); mis('Het maken van ' + n + ' is niet gelukt. ' + (e && e.message || '').replace(/([^.!?])$/, '$1.') + ' Je budget van ' + D.jaar + ' is niet veranderd. Staat er een bestand met "(bezig)" in je Drive, dan kun je dat weggooien.'); });
+  });
+}
+
+function api(url, body) {
+  return fetch(url, { method: body ? 'POST' : 'GET', cache: 'no-store', headers: Object.assign({ Authorization: 'Bearer ' + inlog.token() }, body ? { 'Content-Type': 'application/json' } : {}), body: body ? JSON.stringify(body) : undefined })
+    .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error('Google zegt: ' + ((j.error && j.error.message) || r.status).toString().slice(0, 200)); return j; }); }, function () { throw new Error('Geen verbinding.'); });
+}
+function naElkaar(l, f) { return l.reduce(function (p, x, i) { return p.then(function () { return f(x, i); }); }, Promise.resolve()); }
+
+function maakJaar(jaar, schuldRijen, doelRijen) {
+  var bron = API + encodeURIComponent(inst.sheet), basis, nieuw, dec, nu = jaarLijst(), tel = 0, tot = 1;
+  function stap() { tel++; stand('Budget ' + jaar + ' maken… ' + Math.min(99, Math.round(tel / tot * 100)) + '%', true); }
+  stand('Budget ' + jaar + ' maken…', true);
+  return Promise.all([laadTabs(['December', 'Schulden'].concat(['Instellingen'])), api(bron + '?fields=' + encodeURIComponent('properties(locale,timeZone),sheets(properties,merges,conditionalFormats,charts)'))]).then(function (x) {
+    dec = x[0]; basis = x[1];
+    basis.sheets = basis.sheets.filter(function (s) { return s.properties.title !== 'Maandoverzicht' && s.properties.title !== 'Tesr'; });
+    MAANDEN.concat(['Schulden', 'Sparen', 'Jaaroverzicht', 'Instellingen', 'Berekening']).forEach(function (t) { if (!basis.sheets.some(function (s) { return s.properties.title === t; })) throw new Error('De tab "' + t + '" ontbreekt.'); });
+    tot = basis.sheets.length * 2 + 4;
+    return api(API.slice(0, -1), { properties: { title: 'Jaarbudget ' + jaar + ' (bezig)', locale: basis.properties.locale, timeZone: basis.properties.timeZone },
+      sheets: basis.sheets.map(function (s, i) { var p = Object.assign({}, s.properties); p.index = i; delete p.dataSourceSheetProperties; return { properties: p }; }) });
+  }).then(function (j) {
+    nieuw = j.spreadsheetId; stap();
+    return naElkaar(basis.sheets, function (s) {
+      var t = s.properties.title, id = s.properties.sheetId, reken = t === 'Berekening';
+      var velden = 'sheets(data(startRow,startColumn,rowData(values(userEnteredValue' + (reken ? '' : ',userEnteredFormat,dataValidation,textFormatRuns') + ')),rowMetadata(pixelSize,hiddenByUser),columnMetadata(pixelSize,hiddenByUser)))';
+      return api(bron + '?ranges=' + encodeURIComponent("'" + t + "'") + '&fields=' + encodeURIComponent(velden)).then(function (g) {
+        stap();
+        var d = (g.sheets[0].data || [])[0] || {}, rijen = (d.rowData || []).map(function (r) { return { values: r.values || [] }; });
+        vulNieuw(t, rijen, jaar, dec, schuldRijen, doelRijen);
+        rijen = JSON.parse(JSON.stringify(rijen).split(inst.sheet).join(nieuw));
+        var v = [];
+        for (var i = 0; i < rijen.length; i += 60) v.push({ updateCells: { start: { sheetId: id, rowIndex: i, columnIndex: 0 }, rows: rijen.slice(i, i + 60), fields: 'userEnteredValue' + (reken ? '' : ',userEnteredFormat,dataValidation,textFormatRuns') } });
+        [['ROWS', d.rowMetadata], ['COLUMNS', d.columnMetadata]].forEach(function (q) {
+          var a = q[1] || [], b = 0;
+          for (var k = 1; k <= a.length; k++) if (k === a.length || a[k].pixelSize !== a[b].pixelSize || !!a[k].hiddenByUser !== !!a[b].hiddenByUser) {
+            if (a[b].pixelSize) v.push({ updateDimensionProperties: { range: { sheetId: id, dimension: q[0], startIndex: b, endIndex: k }, properties: { pixelSize: a[b].pixelSize, hiddenByUser: !!a[b].hiddenByUser }, fields: 'pixelSize,hiddenByUser' } });
+            b = k;
+          }
+        });
+        (s.merges || []).forEach(function (x) { v.push({ mergeCells: { range: x, mergeType: 'MERGE_ALL' } }); });
+        (s.conditionalFormats || []).forEach(function (x, i) { v.push({ addConditionalFormatRule: { rule: x, index: i } }); });
+        return api(API + nieuw + ':batchUpdate', { requests: v }).then(stap);
+      });
+    });
+  }).then(function () {
+    /* Grafieken los: lukt er een niet, dan blijft de rest gewoon goed */
+    var g = []; basis.sheets.forEach(function (s) { (s.charts || []).forEach(function (c) { g.push(c); }); });
+    return naElkaar(g, function (c) { return api(API + nieuw + ':batchUpdate', { requests: [{ addChart: { chart: { spec: c.spec, position: c.position } } }] }).catch(function () {}); });
+  }).then(function () {
+    stap();
+    return laadUit(nieuw, ["'Instellingen'!B4", "'Jaaroverzicht'!B5:G5", "'Januari'!G19", "'Januari'!G61", "'December'!G61"]);
+  }).then(function (w) {
+    /* Pas als alles klopt krijgt het bestand zijn definitieve naam */
+    var ok = w[0][0][0] === jaar && w[1][0].every(function (x) { return typeof x === 'number'; }) && Math.abs(w[2][0][0] - dec.som) < .01 && Math.abs(w[3][0][0] - dec.kost) < .01 && Math.abs(w[4][0][0] - dec.kost) < .01;
+    if (!ok) throw new Error('De controle van het nieuwe bestand klopte niet.');
+    nu[jaar] = nieuw;
+    var lijst = Object.keys(nu).sort().slice(-13).map(function (j) { return [Number(j), nu[j]]; });
+    return api(API + nieuw + ':batchUpdate', { requests: [{ updateSpreadsheetProperties: { properties: { title: 'Jaarbudget ' + jaar }, fields: 'title' } }] }).then(function () {
+      return naElkaar(Object.keys(nu), function (j) {
+        var p = api(API + encodeURIComponent(nu[j]) + '/values:batchUpdate', { valueInputOption: 'RAW', data: [{ range: "'Instellingen'!B17:C17", values: [['Jaar', 'Bestand (houdt de app bij)']] }, { range: "'Instellingen'!B18:C" + (17 + lijst.length), values: lijst }] });
+        return nu[j] === nieuw || nu[j] === inst.sheet ? p : p.catch(function () {});
+      });
+    });
+  }).then(function () { return nieuw; });
+}
+function laadUit(id, r) {
+  return api(API + id + '/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&' + r.map(function (x) { return 'ranges=' + encodeURIComponent(x); }).join('&')).then(function (j) { return j.valueRanges.map(function (x) { return x.values || [[]]; }); });
+}
+function vulNieuw(t, rijen, jaar, dec, schuldRijen, doelRijen) {
+  function zet(r, k, v) {
+    while (rijen.length < r) rijen.push({ values: [] });
+    var c = rijen[r - 1].values; while (c.length < k) c.push({});
+    delete c[k - 1].textFormatRuns;
+    if (v === '' || v === null || v === undefined) delete c[k - 1].userEnteredValue;
+    else c[k - 1].userEnteredValue = typeof v === 'number' ? { numberValue: v } : typeof v === 'boolean' ? { boolValue: v } : v.charAt(0) === '=' ? { formulaValue: v } : { stringValue: v };
+  }
+  var i, k, r;
+  if (t === 'Instellingen') {
+    zet(4, 2, jaar);
+    for (i = 0; i < rijen.length; i++) { var a = rijen[i].values[0]; if (a && a.userEnteredValue && a.userEnteredValue.stringValue === 'Oude tabs') { zet(i + 1, 1, ''); zet(i + 1, 2, ''); } }
+  }
+  if (t === 'Dashboard') zet(4, 3, 'Januari');
+  if (t === 'Schulden') for (i = 0; i < 12; i++) for (k = 0; k < 8; k++) zet(12 + i, k + 1, schuldRijen[i] ? schuldRijen[i][k] : k === 5 ? false : '');
+  if (t === 'Sparen') for (i = 0; i < 12; i++) for (k = 0; k < 6; k++) zet(9 + i, k + 1, doelRijen[i] ? doelRijen[i][k] : '');
+  var n = MAANDEN.indexOf(t); if (n < 0) return;
+  /* Scheidingsteken van formules overnemen (komma of puntkomma, afhankelijk van de landinstelling) */
+  var vb = rijen[11].values[6].userEnteredValue.formulaValue, sep = vb.indexOf(';') > 0 ? ';' : ',';
+  var oud = dec.tab('December'), som = 0, kost = 0;
+  [[12, 18, [1, 3]], [26, 60, [1, 2, 3]]].forEach(function (b, bi) {
+    var w = oud.getRange(b[0], 1, b[1] - b[0] + 1, 3).getValues();
+    for (r = b[0]; r <= b[1]; r++) {
+      var x = w[r - b[0]], leeg = x[2] === '' && bi === 1;
+      if (typeof x[2] === 'number') { if (bi) kost += x[2]; else som += x[2]; }
+      b[2].forEach(function (k) {
+        var A = letter(k) + r, p = MAANDEN[n - 1];
+        zet(r, k, n ? '=IF(' + p + '!' + A + '=""' + sep + '""' + sep + p + '!' + A + ')' : leeg ? '' : typeof x[k - 1] === 'string' ? x[k - 1].replace(/^=+/, '') : x[k - 1]);
+      });
+      zet(r, 4, ''); if (bi) zet(r, 5, false);
+    }
+  });
+  dec.som = Math.round(som * 100) / 100; dec.kost = Math.round(kost * 100) / 100;
+  zet(9, 3, ''); [22, 23].forEach(function (r) { zet(r, 4, ''); zet(r, 5, false); });
+}
+document.addEventListener('click', function (e) { var b = e.target.closest('[data-jaar]'); if (!b) return; if (b.dataset.jaar === 'open') wissel(jaarLijst()[Number(D.jaar) + 1], 0); else nieuwJaar(); });
+document.addEventListener('change', function (e) { if (e.target.id === 'jaar') { var j = e.target.value; if (bezig || rij.length) { tekenJaren(); return stand('Even wachten, er wordt nog opgeslagen.'); } wissel(jaarLijst()[j], m); } });
 /* ---- instellingen en inloggen ---- */
 var inst = { client: '', sheet: '', mail: '' };
 try { inst = Object.assign(inst, JSON.parse(localStorage.getItem('budget.inst') || '{}')); } catch (e) {}
@@ -469,7 +634,7 @@ var inlog = {
   ga: function (stil) {
     var s = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (b) { return b.toString(16).padStart(2, '0'); }).join('');
     localStorage.setItem('budget.state', s);
-    sessionStorage.setItem('budget.plek', JSON.stringify({ tab: tab, m: m }));
+    sessionStorage.setItem('budget.plek', JSON.stringify({ tab: tab, m: m, s: D ? inst.sheet : '' }));
     var p = { client_id: inst.client, redirect_uri: ADRES, response_type: 'token', scope: SCOPES, state: s };
     if (stil) p.prompt = 'none';
     if (inst.mail) p.login_hint = inst.mail;
@@ -528,7 +693,7 @@ document.addEventListener('visibilitychange', function () { if (!document.hidden
 
 function start() {
   document.body.classList.remove('buiten');
-  try { var p = JSON.parse(sessionStorage.getItem('budget.plek') || 'null'); if (p) { tab = NAAM[p.tab] ? p.tab : tab; m = p.m; if (m >= 0) $('kies').value = m; } } catch (e) {}
+  try { var p = JSON.parse(sessionStorage.getItem('budget.plek') || 'null'); if (p) { if (p.s) inst.sheet = p.s; tab = NAAM[p.tab] ? p.tab : tab; m = p.m; if (m >= 0) $('kies').value = m; } } catch (e) {}
   sessionStorage.removeItem('budget.plek');
   $('uit').innerHTML = '<p class="leeg">Je budget wordt geladen…</p>'; $('kop').innerHTML = '';
   teken(); stuur('laden', [m]);
