@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="nl"><head><meta charset="utf-8"><title>Budget</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://sheets.googleapis.com https://www.googleapis.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><meta name="theme-color" content="#0F4C5C">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><link rel="stylesheet" href="style.css">
+</head><body>
+<header><div class="binnen"><div class="maand"><button id="vorige" aria-label="Vorige maand">‹</button><select id="kies" aria-label="Maand"></select><button id="volgende" aria-label="Volgende maand">›</button></div><div id="kop"></div></div></header>
+<main id="uit"><p class="leeg">Je budget wordt geladen…</p></main>
+<nav><div id="nav"></div></nav><div id="stand" role="status" hidden></div><dialog id="dlg"></dialog>
+<script src="app.js"></script>
+</body></html>
