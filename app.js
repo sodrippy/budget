@@ -297,19 +297,35 @@ function bankToewijzen(m, ids, koppel, onthoud, nieuw) {
         if (soort === 'kosten' && nieuw.cat) tab_(MAANDEN[tm]).getRange(b.van + i, 2).setValue(String(nieuw.cat));
       });
     }
-    if (koppel !== '' && koppel !== 'negeer' && !/^(kosten|inkomen):./.test(koppel)) throw new Error('Kies waar dit bij hoort.');
+    if (koppel !== '' && koppel !== 'negeer' && koppel !== 'los' && !/^(kosten|inkomen):./.test(koppel)) throw new Error('Kies waar dit bij hoort.');
     var T = tab_('Transacties');
     function zet(y) { var mm = maandVan(y); if (mm >= 0) raak[mm] = 1; if (y.koppel === koppel) return; T.getRange(y.rij, 7).setValue(koppel); y.koppel = koppel; }
     gekozen.forEach(zet);
-    if (onthoud && koppel) {
-      var R = bankRegels_(), gehad = {};
+    if (onthoud && koppel && koppel !== 'los') {
+      var R = bankRegels_(), gehad = {}, B = tab_('Bankregels');
+      function regelZet(r, sl, kant, k) { r.sleutel = sl; r.kant = kant; r.koppel = k; B.getRange(r.rij, 1, 1, 3).setValues([[sl, kant, k]]); }
+      function leeg() { var r = R.filter(function (r) { return !r.sleutel; })[0]; if (!r) throw new Error('De lijst met regels is vol.'); return r; }
       gekozen.forEach(function (x) {
         var kant = bankKant_(x), s = x.sleutel + '|' + kant; if (!x.sleutel || gehad[s]) return; gehad[s] = 1;
-        var oud = R.filter(function (r) { return r.sleutel === x.sleutel && r.kant === kant; })[0] || R.filter(function (r) { return !r.sleutel; })[0];
-        if (!oud) throw new Error('De lijst met regels is vol.');
-        oud.sleutel = x.sleutel; oud.kant = kant;
-        tab_('Bankregels').getRange(oud.rij, 1, 1, 3).setValues([[x.sleutel, kant, koppel]]);
-        tx.forEach(function (y) { if (!y.koppel && y.sleutel === x.sleutel && bankKant_(y) === kant) zet(y); });
+        var mijn = R.filter(function (r) { return r.kant === kant && bankDeel_(r).basis === x.sleutel; }), oudAlgemeen = '';
+        var algemeen = mijn.filter(function (r) { return bankDeel_(r).soort === 'naam'; })[0], sl = x.sleutel, zelfde = algemeen;
+        if (onthoud.bedrag || onthoud.tekst) {
+          if (algemeen) oudAlgemeen = algemeen.koppel;
+          /* Een algemene regel wordt 'de rest', zodat de specifieke regel voorgaat */
+          if (algemeen && algemeen.sleutel === x.sleutel) regelZet(algemeen, x.sleutel + ' #*', kant, algemeen.koppel);
+          if (onthoud.tekst) {
+            var tekst = String(onthoud.tekst).toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 40);
+            if (tekst.length < 3) throw new Error('Vul minstens drie letters in voor de omschrijving.');
+            if ((x.naam + ' ' + x.oms).toLowerCase().indexOf(tekst) < 0) throw new Error('Deze tekst staat niet in de omschrijving van deze betaling.');
+            sl = x.sleutel + ' #t' + tekst;
+          } else sl = x.sleutel + ' #b' + Math.abs(x.bedrag).toFixed(2);
+          zelfde = mijn.filter(function (r) { var d = bankDeel_(r); return onthoud.tekst ? r.sleutel === sl : d.soort === 'bedrag' && Math.abs(d.waarde - Math.abs(x.bedrag)) <= d.waarde * .05; })[0];
+        } else if (mijn.some(function (r) { return bankDeel_(r).soort !== 'naam'; })) sl = x.sleutel + ' #*';
+        regelZet(zelfde || leeg(), sl, kant, koppel);
+        tx.forEach(function (y) {
+          if (y.sleutel !== x.sleutel || bankKant_(y) !== kant || (y.koppel && !(oudAlgemeen && y.koppel === oudAlgemeen))) return;
+          if (bankPast_(y, R) === koppel) zet(y);
+        });
       });
     }
     bankVerwerk_(Object.keys(raak).map(Number));
@@ -322,8 +338,40 @@ function bewaarPeriode(m, dag, telt, metBank) {
     if (metBank) bankVerwerk_([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   });
 }
+/* Regel ontleden: 'iza' = op naam, 'iza #b127.77' = bedrag, 'iza #tpremie' = tekst, 'iza #*' = de rest */
+function bankDeel_(r) {
+  var p = r.sleutel.indexOf(' #'); if (p < 0) return { basis: r.sleutel, soort: 'naam' };
+  var t = r.sleutel.charAt(p + 2), w = r.sleutel.slice(p + 3);
+  return { basis: r.sleutel.slice(0, p), soort: t === 'b' ? 'bedrag' : t === 't' ? 'tekst' : 'naam', waarde: t === 'b' ? Number(w) : w };
+}
+function bankPast_(x, R) {
+  var kant = bankKant_(x), alles = (x.naam + ' ' + x.oms).toLowerCase().replace(/\s+/g, ' '), bedrag = Math.abs(x.bedrag), best = '', score = 0;
+  R.forEach(function (r) {
+    if (!r.sleutel || r.kant !== kant) return; var d = bankDeel_(r), s = 0; if (d.basis !== x.sleutel) return;
+    if (d.soort === 'tekst') s = alles.indexOf(d.waarde) >= 0 ? 100 + d.waarde.length : 0;
+    else if (d.soort === 'bedrag') { var v = Math.abs(d.waarde - bedrag) / d.waarde; s = v <= .05 ? 50 - v * 100 : 0; }
+    else s = 1;
+    if (s > score) { score = s; best = r.koppel; }
+  });
+  return best;
+}
+/* Betalingen die nog niet zijn ingedeeld alsnog langs de regels halen */
+function bankToepassen(m) {
+  return doe_(m, function () {
+    var tx = bankLees_(), R = bankRegels_(), raak = {}, jaar = String(tab_('Instellingen').getRange('B4').getValue()), per = bankPeriode_();
+    tx.forEach(function (x) { if (x.koppel) return; var k = bankPast_(x, R); if (!k) return; tab_('Transacties').getRange(x.rij, 7).setValue(k); var b = bankMaand_(x.datum, per); if (String(b.jaar) === jaar) raak[b.m] = 1; });
+    bankVerwerk_(Object.keys(raak).map(Number));
+  });
+}
+function bankRegelWeg(m, rij, sleutel) {
+  return doe_(m, function () {
+    var r = bankRegels_().filter(function (y) { return y.rij === Number(rij); })[0];
+    if (!r || r.sleutel !== String(sleutel)) throw new Error('Deze regel is al veranderd. Ververs de app.');
+    tab_('Bankregels').getRange(r.rij, 1, 1, 3).clearContent();
+  });
+}
 
-return { laden, vink, bewaarBank, bewaarPlan, bewaarRegel, verwijderRegel, bewaarSchuld, bewaarDoel, verwijderPlan, bijboeken, bewaarExtra, bankToewijzen, bewaarPeriode, bankMaand_, bankVandaag_ };
+return { laden, vink, bewaarBank, bewaarPlan, bewaarRegel, verwijderRegel, bewaarSchuld, bewaarDoel, verwijderPlan, bijboeken, bewaarExtra, bankToewijzen, bewaarPeriode, bankMaand_, bankVandaag_, bankDeel_, bankPast_, bankToepassen, bankRegelWeg };
 })();
 /* ---- Google Spreadsheet lezen en schrijven ---- */
 var API = 'https://sheets.googleapis.com/v4/spreadsheets/';
@@ -393,7 +441,7 @@ function voerUit(fn, args) {
   });
   var licht = fn === 'vink' || fn === 'bewaarBank' || fn === 'bewaarPlan';
   var los = !/Regel$/.test(fn);
-  var eerst = fn === 'bewaarPeriode' && !args[3] ? laadTabs(['Instellingen']) : fn === 'bankToewijzen' || fn === 'bewaarPeriode' ? laadTabs(['Transacties', 'Bankregels', 'Bankstatus', 'Instellingen'].concat(MAANDEN), true) : licht ? laadTabs([MAANDEN[m]]) : los ? laadTabs(['Schulden', 'Sparen']) : laadTabs(['Instellingen'].concat(MAANDEN.slice(m)), true);
+  var eerst = fn === 'bankRegelWeg' ? laadTabs(['Bankregels']) : fn === 'bewaarPeriode' && !args[3] ? laadTabs(['Instellingen']) : fn === 'bankToewijzen' || fn === 'bewaarPeriode' || fn === 'bankToepassen' ? laadTabs(['Transacties', 'Bankregels', 'Bankstatus', 'Instellingen'].concat(MAANDEN), true) : licht ? laadTabs([MAANDEN[m]]) : los ? laadTabs(['Schulden', 'Sparen']) : laadTabs(['Instellingen'].concat(MAANDEN.slice(m)), true);
   return eerst.then(function (k) {
     werkblad = k; regels[fn].apply(null, args);
     if (!k.schrijf.length) return null;
@@ -454,7 +502,7 @@ function teken(){
   if(!D)return;
   var ink=som(D.inkomen,'telt'),kost=som(D.kosten,'telt'),plan=som(D.plan,'telt'),saldo=ink-kost-plan;
   $('kop').innerHTML='<div class="groot'+(saldo<0?' min':'')+'"><small>'+(saldo<0?'Tekort':'Over')+' in '+MND[D.m].toLowerCase()+' '+esc(D.jaar)+(D.periode.dag>1?' <span style="white-space:nowrap">('+periodeTekst(D.m,D.periode)+')</span>':'')+'</small><b>'+eur(Math.abs(saldo),0)+'</b></div><div class="drie"><div><small>Inkomen</small><span>'+eur(ink,0)+'</span></div><div><small>Alles eruit</small><span>'+eur(kost+plan,0)+'</span></div><div><small>Nog te betalen</small><span>'+eur(openstaand(),0)+'</span></div></div>';
-  tekenJaren();kiesBalk();$('uit').innerHTML={overzicht:overzicht,maand:maand,schulden:schulden,sparen:sparen,bank:bank}[tab]();
+  tekenJaren();kiesBalk();bankZelf();$('uit').innerHTML={overzicht:overzicht,maand:maand,schulden:schulden,sparen:sparen,bank:bank}[tab]();
 }
 function overzicht(){
   var J=D.jaren,top=Math.max.apply(0,J.map(function(x){return Math.max(x.ink,x.uit)}).concat(1));
@@ -466,7 +514,7 @@ function overzicht(){
   if(D.doelen.length)p.push([0,'Sparen: nog '+eur(som(D.doelen,'open'),0)+' te gaan.']);
   h+='<h2>Wat valt op</h2><div class="vlak">'+p.map(function(x){return '<div class="punt'+(x[0]?' let':'')+'">'+x[1]+'</div>'}).join('')+'</div>';
   var c=D.cats.filter(function(x){return x.nu>.005}).sort(function(a,b){return b.nu-a.nu}),mx=c.length?c[0].nu:1;
-  return h+'<h2>Kosten in '+MND[D.m].toLowerCase()+' per categorie</h2><div class="vlak">'+(c.map(function(x){return '<div class="cat"><div><span>'+esc(x.naam)+'</span><b>'+eur(x.nu)+'</b></div><div class="balk"><u style="width:'+(x.nu/mx*100)+'%"></u></div></div>'}).join('')||'<p class="leeg">Nog geen kosten in deze maand.</p>')+'</div>'+periodeKaart()+jaarKaart()+'<p class="leeg">Ingelogd als '+esc(inst.mail||'jezelf')+'<br><button class="tekst" data-start="inst">Instellingen</button> &nbsp; <button class="tekst" data-start="uit">Uitloggen</button><br><small>Versie 8</small></p>';
+  return h+'<h2>Kosten in '+MND[D.m].toLowerCase()+' per categorie</h2><div class="vlak">'+(c.map(function(x){return '<div class="cat"><div><span>'+esc(x.naam)+'</span><b>'+eur(x.nu)+'</b></div><div class="balk"><u style="width:'+(x.nu/mx*100)+'%"></u></div></div>'}).join('')||'<p class="leeg">Nog geen kosten in deze maand.</p>')+'</div>'+periodeKaart()+jaarKaart()+'<p class="leeg">Ingelogd als '+esc(inst.mail||'jezelf')+'<br><button class="tekst" data-start="inst">Instellingen</button> &nbsp; <button class="tekst" data-start="uit">Uitloggen</button><br><small>Versie 9</small></p>';
 }
 function regel(x,s){
   var sub=[x.cat&&s==='kosten'?esc(x.cat):'',s==='plan'?'':viaBank(s,x.naam),x.werk!==null&&x.begroot!==null&&x.werk!==x.begroot?'begroot '+eur(x.begroot):''].filter(String).join(' · ');
@@ -745,11 +793,11 @@ function heeftBank() {
   return haal('?fields=sheets.properties.title').then(function (j) { return bankTabs[s] = j.sheets.some(function (x) { return x.properties.title === 'Bankstatus'; }); });
 }
 function laadBank() {
-  var r = ["'Transacties'!A2:H4001", "'Bankstatus'!A2:B12"].concat(MAANDEN.map(function (m) { return "'" + m + "'!A12:C60"; }));
+  var r = ["'Transacties'!A2:H4001", "'Bankstatus'!A2:B12", "'Bankregels'!A2:C501"].concat(MAANDEN.map(function (m) { return "'" + m + "'!A12:C60"; }));
   return haal('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&' + r.map(function (x) { return 'ranges=' + encodeURIComponent(x); }).join('&')).then(function (j) {
     var w = j.valueRanges.map(function (x) { return x.values || []; }), st = {};
     w[1].forEach(function (x) { if (x[0]) st[x[0]] = x[1] === undefined ? '' : x[1]; });
-    return { status: st, namen: w.slice(2).map(function (v) { var u = { inkomen: [], kosten: [] }; v.forEach(function (x, i) { var s = i <= 6 ? 'inkomen' : i >= 14 ? 'kosten' : ''; if (s && x[0] && u[s].indexOf(String(x[0])) < 0) u[s].push(String(x[0])); }); return u; }),
+    return { status: st, regels: w[2].map(function (x, i) { return { rij: i + 2, sleutel: String(x[0] || ''), kant: String(x[1] || ''), koppel: String(x[2] || '') }; }).filter(function (x) { return x.sleutel; }), namen: w.slice(3).map(function (v) { var u = { inkomen: [], kosten: [] }; v.forEach(function (x, i) { var s = i <= 6 ? 'inkomen' : i >= 14 ? 'kosten' : ''; if (s && x[0] && u[s].indexOf(String(x[0])) < 0) u[s].push(String(x[0])); }); return u; }),
       tx: w[0].filter(function (x) { return x[0]; }).map(function (x) { return { id: String(x[0]), datum: String(x[1]), bedrag: Number(x[2]) || 0, naam: String(x[3] || ''), oms: String(x[4] || ''), bank: String(x[5] || ''), koppel: String(x[6] || ''), sleutel: String(x[7] || '') }; }).sort(function (a, b) { return a.datum < b.datum ? 1 : a.datum > b.datum ? -1 : 0; }) };
   });
 }
@@ -774,7 +822,7 @@ document.addEventListener('click', function (e) { if (e.target.closest('[data-pe
 document.addEventListener('change', function (e) { if (e.target.id === 'pd' || e.target.id === 'pt') periodeVoorbeeld(); });
 function txNamen(x) { var k = txMaand(x); return D.bank_.namen[k < 0 ? D.m : k]; }
 function txOpen(x) {
-  if (x.koppel === 'negeer') return false; if (!x.koppel) return true;
+  if (x.koppel === 'negeer') return false; if (!x.koppel || x.koppel === 'los') return true;
   var p = x.koppel.indexOf(':'), s = x.koppel.slice(0, p);
   return txMaand(x) >= 0 && (txNamen(x)[s] || []).indexOf(x.koppel.slice(p + 1)) < 0;
 }
@@ -822,7 +870,7 @@ function bank() {
   h += '<h2>Nog indelen in ' + mnd + (nu.length ? ' (' + nu.length + ')' : '') + '</h2>' + (nu.length > 1 ? '<p class="uitleg">Vink meerdere betalingen aan om ze samen te voegen tot één post.</p>' : '') + '<div class="vlak">' + (lijst(nu) || '<p class="leeg">Alles in ' + mnd + ' is ingedeeld.</p>') + '</div>';
   if (klaarHier.length) h += '<h2>Ingedeeld in ' + mnd + '</h2><div class="vlak">' + txGroepen(klaarHier) + '</div>';
   if (ander.length) h += '<h2>Andere maanden (' + ander.length + ')</h2><div class="vlak">' + lijst(ander.slice(0, 150)) + '</div>';
-  return h;
+  return h + regelLijst();
 }
 function txRaad(x) {
   if (x.koppel && !txOpen(x)) return x.koppel;
@@ -837,22 +885,24 @@ function txForm(id) {
 }
 function txKeuze(l) {
   var x = l[0], veel = l.length > 1, t = som(l, 'bedrag'), namen = l.map(function (y) { return y.naam; }).filter(function (y, i, a) { return a.indexOf(y) === i; });
+  onthoudTx = null;
   if (veel) x = Object.assign({}, x, { bedrag: t, koppel: '', datum: (l.filter(function (y) { return txMaand(y) >= 0; })[0] || x).datum, naam: namen.length === 1 ? namen[0] : '', oms: namen.join(' ') });
   var N = txNamen(x), raad = txRaad(x), k = txMaand(x), uit = x.bedrag < 0;
   function groep(t, s) { return N[s].length ? '<optgroup label="' + t + '">' + N[s].map(function (n) { var v = s + ':' + n; return '<option value="' + esc(v) + '"' + (v === raad ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</optgroup>' : ''; }
   var opties = '<option value="">Kies…</option>' + (uit ? groep('Kosten', 'kosten') + groep('Inkomsten', 'inkomen') : groep('Inkomsten', 'inkomen') + groep('Kosten (terugbetaling)', 'kosten')) +
-    '<optgroup label="Anders">' + (!veel && x.koppel ? '<option value="los">Nog niet indelen (loshalen)</option>' : '') + (k >= 0 ? '<option value="nieuw">' + (uit ? 'Nieuwe kostenpost…' : 'Nieuwe inkomstenpost…') + '</option>' : '') + '<option value="negeer"' + (raad === 'negeer' ? ' selected' : '') + '>Telt niet mee (eigen rekening)</option></optgroup>';
+    '<optgroup label="Anders">' + (!veel && x.koppel && x.koppel !== 'los' ? '<option value="los">Nog niet indelen (loshalen)</option>' : '') + (k >= 0 ? '<option value="nieuw">' + (uit ? 'Nieuwe kostenpost…' : 'Nieuwe inkomstenpost…') + '</option>' : '') + '<option value="negeer"' + (raad === 'negeer' ? ' selected' : '') + '>Telt niet mee (eigen rekening)</option></optgroup>';
   formulier(veel ? l.length + ' betalingen samenvoegen' : esc(x.naam || 'Betaling'), (veel ? '<p class="som">Samen ' + eur(t, 2) + '<br><small style="font-weight:400">' + esc(namen.slice(0, 5).join(', ') + (namen.length > 5 ? ' en ' + (namen.length - 5) + ' andere' : '')) + '</small></p>' : '<p class="som">' + eur(x.bedrag, 2) + ' op ' + dagTekst(x.datum) + (x.oms && x.oms !== x.naam ? '<br><small style="font-weight:400">' + esc(x.oms.slice(0, 140)) + '</small>' : '') + '</p>') +
     (k < 0 ? '<p class="leeg" style="padding:0 0 14px">Deze valt buiten ' + esc(D.jaar) + ' en telt niet mee. Je keuze wordt wel onthouden voor de volgende keer.</p>' : '') +
     '<label class="veld"><span>Hoort bij</span><select id="tk">' + opties + '</select></label><div id="tn" hidden>' + veld('tnaam', 'Naam', x.naam.slice(0, 40), '', 'tekst') + (uit ? kies('tcat', 'Categorie', [''].concat(D.catLijst), '') : '') + '</div>' +
-    (x.sleutel ? aan('to', 'Voortaan automatisch', veel ? 'Deze namen gaan dan altijd naar deze post, ook wat nog niet is ingedeeld. Zonder vinkje geldt het alleen voor wat je nu hebt gekozen.' : 'Geldt ook voor andere betalingen met deze naam die nog niet zijn ingedeeld.', !veel && !x.koppel) : ''),
+    (!x.sleutel ? '' : !veel ? onthoudVeld(x) : aan('to', 'Voortaan automatisch', veel ? 'Deze namen gaan dan altijd naar deze post, ook wat nog niet is ingedeeld. Zonder vinkje geldt het alleen voor wat je nu hebt gekozen.' : 'Geldt ook voor andere betalingen met deze naam die nog niet zijn ingedeeld.', false)),
     function () {
       var v = $('tk').value; if (!v) throw 'Kies waar dit bij hoort.';
-      stuur('bankToewijzen', [m, l.map(function (y) { return y.id; }), v === 'nieuw' || v === 'los' ? '' : v, v !== 'los' && !!($('to') && $('to').checked), v === 'nieuw' ? { naam: $('tnaam').value, soort: uit ? 'kosten' : 'inkomen', cat: uit ? $('tcat').value : '' } : null], function () { gekozen = {}; klaar(); kiesBalk(); }, mis);
+      stuur('bankToewijzen', [m, l.map(function (y) { return y.id; }), v === 'nieuw' ? '' : v, v === 'los' ? false : veel ? !!($('to') && $('to').checked) : onthoudKeuze(), v === 'nieuw' ? { naam: $('tnaam').value, soort: uit ? 'kosten' : 'inkomen', cat: uit ? $('tcat').value : '' } : null], function () { gekozen = {}; klaar(); kiesBalk(); bankZelf(); }, mis);
     });
+  onthoudRaad();
 }
 document.addEventListener('click', function (e) { var b = e.target.closest('[data-tx]'); if (!b || !D) return; if (vers()) return; if (rij.length || D.m !== m) return stand('Even wachten, er wordt nog opgeslagen.'); txForm(b.dataset.tx); });
-document.addEventListener('change', function (e) { if (e.target.id === 'tk') $('tn').hidden = e.target.value !== 'nieuw'; });
+document.addEventListener('change', function (e) { if (e.target.id === 'tk') { $('tn').hidden = e.target.value !== 'nieuw'; onthoudRaad(); } if (e.target.id === 'th') { e.target.dataset.zelf = 1; $('tw').hidden = e.target.value !== 'tekst'; } });
 document.addEventListener('change', function (e) { var i = e.target.dataset.kies; if (!i) return; if (e.target.checked) gekozen[i] = 1; else delete gekozen[i]; kiesBalk(); });
 document.addEventListener('toggle', function (e) { var g = e.target.dataset && e.target.dataset.groep; if (g) { if (e.target.open) openGroep[g] = 1; else delete openGroep[g]; } }, true);
 document.addEventListener('click', function (e) {
@@ -860,6 +910,50 @@ document.addEventListener('click', function (e) {
   if (b.dataset.samen === 'wis') { gekozen = {}; teken(); return; }
   if (vers()) return; if (rij.length || D.m !== m) return stand('Even wachten, er wordt nog opgeslagen.');
   var l = D.bank_.tx.filter(function (x) { return gekozen[x.id]; }); if (l.length) txKeuze(l);
+});
+/* ---- wat onthouden we van deze betaling? ---- */
+var onthoudTx = null;
+function zelfdeNaam(x) { return D.bank_.tx.filter(function (y) { return y.id !== x.id && y.sleutel === x.sleutel && (y.bedrag < 0) === (x.bedrag < 0); }); }
+/* Een woord dat alleen bij deze soort betaling staat, zoals 'premie' of 'betalingsregeling' */
+function eigenWoord(x) {
+  var ander = zelfdeNaam(x).filter(function (y) { return Math.abs(y.bedrag - x.bedrag) > Math.abs(x.bedrag) * .05; }).map(function (y) { return y.oms.toLowerCase(); }).join(' ');
+  if (!ander) return '';
+  return (x.oms.toLowerCase().match(/[a-z\u00c0-\u024f]{5,}/g) || []).filter(function (w) { return ander.indexOf(w) < 0 && MND.join(' ').toLowerCase().indexOf(w) < 0 && x.sleutel.indexOf(w) < 0; }).sort(function (a, b) { return b.length - a.length; })[0] || '';
+}
+function onthoudVeld(x) {
+  onthoudTx = x; var w = eigenWoord(x);
+  return '<label class="veld"><span>Voortaan automatisch</span><select id="th"><option value="">Nee, alleen deze betaling</option><option value="naam"' + (x.koppel ? '' : ' selected') + '>Ja, alles met deze naam</option><option value="bedrag">Ja, alleen rond ' + eur(Math.abs(x.bedrag), 2) + '</option><option value="tekst">Ja, alleen met deze tekst in de omschrijving</option></select><small>Betaal je hier verschillende dingen? Kies dan op bedrag of op tekst.</small></label><div id="tw" hidden>' + veld('twoord', 'Tekst in de omschrijving', w, 'Bijvoorbeeld premie of betalingsregeling', 'tekst') + '</div>';
+}
+/* Hoort een andere betaling met deze naam al ergens anders bij? Stel dan de specifieke keuze voor. */
+function onthoudRaad() {
+  var t = $('th'); if (!t || t.dataset.zelf || !onthoudTx || onthoudTx.koppel) return; var v = $('tk').value, x = onthoudTx;
+  var botst = v && v !== 'negeer' && v !== 'los' && (zelfdeNaam(x).some(function (y) { return y.koppel && y.koppel !== 'los' && y.koppel !== 'negeer' && y.koppel !== v; }) || D.bank_.regels.some(function (r) { var d = regels.bankDeel_(r); return d.basis === x.sleutel && r.koppel !== v; }));
+  if (botst) t.value = eigenWoord(x) ? 'tekst' : 'bedrag'; else t.value = 'naam';
+  $('tw').hidden = t.value !== 'tekst';
+}
+function onthoudKeuze() {
+  var t = $('th'); if (!t || !t.value) return false; if (t.value === 'naam') return 'naam'; if (t.value === 'bedrag') return { bedrag: true };
+  var w = $('twoord').value.trim(); if (w.length < 3) throw 'Vul een stukje tekst uit de omschrijving in.'; return { tekst: w };
+}
+/* Specifieke regels past de app zelf toe zodra er nieuwe betalingen zijn */
+var geprobeerd = {};
+function bankZelf() {
+  if (!D || !D.bank_ || bezig || rij.length || D.m !== m || $('dlg').open) return;
+  var l = D.bank_.tx.filter(function (x) { return !x.koppel && !geprobeerd[x.id] && regels.bankPast_(x, D.bank_.regels); });
+  if (!l.length) return; l.forEach(function (x) { geprobeerd[x.id] = 1; });
+  setTimeout(function () { stuur('bankToepassen', [m], null, function () {}, true); }, 0);
+}
+function regelLijst() {
+  var l = D.bank_.regels; if (!l.length) return '';
+  return '<h2>Automatisch indelen</h2><div class="vlak"><details class="groep" data-groep="_regels"' + (openGroep._regels ? ' open' : '') + '><summary><span class="n">' + l.length + (l.length === 1 ? ' regel' : ' regels') + '<small>Bekijken of verwijderen</small></span><span class="b"><i>›</i></span></summary>' + l.map(function (r) {
+    var d = regels.bankDeel_(r), w = d.soort === 'bedrag' ? 'rond ' + eur(d.waarde, 2) : d.soort === 'tekst' ? 'met "' + d.waarde + '"' : / #\*$/.test(r.sleutel) ? 'al het andere' : 'alles met deze naam';
+    return '<div class="regel"><span class="open vol"><span class="n">' + esc(d.basis) + '<small>' + esc(w) + ' → ' + esc(r.koppel === 'negeer' ? 'telt niet mee' : r.koppel.slice(r.koppel.indexOf(':') + 1)) + '</small></span><button class="tekst" style="color:var(--rood)" data-regelweg="' + r.rij + '" data-sl="' + esc(r.sleutel) + '">Weg</button></span></div>';
+  }).join('') + '</details></div>';
+}
+document.addEventListener('click', function (e) {
+  var b = e.target.closest('[data-regelweg]'); if (!b) return;
+  if (!b.dataset.zeker) { b.dataset.zeker = 1; b.textContent = 'Zeker weten?'; return; }
+  if (rij.length || D.m !== m) return stand('Even wachten, er wordt nog opgeslagen.'); stuur('bankRegelWeg', [m, Number(b.dataset.regelweg), b.dataset.sl]);
 });
 /* ---- instellingen en inloggen ---- */
 var inst = { client: '', sheet: '', mail: '' };
