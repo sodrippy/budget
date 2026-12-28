@@ -356,7 +356,7 @@ function overzicht(){
   if(D.doelen.length)p.push([0,'Sparen: nog '+eur(som(D.doelen,'open'),0)+' te gaan.']);
   h+='<h2>Wat valt op</h2><div class="vlak">'+p.map(function(x){return '<div class="punt'+(x[0]?' let':'')+'">'+x[1]+'</div>'}).join('')+'</div>';
   var c=D.cats.filter(function(x){return x.nu>.005}).sort(function(a,b){return b.nu-a.nu}),mx=c.length?c[0].nu:1;
-  return h+'<h2>Kosten in '+MND[D.m].toLowerCase()+' per categorie</h2><div class="vlak">'+(c.map(function(x){return '<div class="cat"><div><span>'+esc(x.naam)+'</span><b>'+eur(x.nu)+'</b></div><div class="balk"><u style="width:'+(x.nu/mx*100)+'%"></u></div></div>'}).join('')||'<p class="leeg">Nog geen kosten in deze maand.</p>')+'</div>'+jaarKaart()+'<p class="leeg">Ingelogd als '+esc(inst.mail||'jezelf')+'<br><button class="tekst" data-start="inst">Instellingen</button> &nbsp; <button class="tekst" data-start="uit">Uitloggen</button><br><small>Versie 3</small></p>';
+  return h+'<h2>Kosten in '+MND[D.m].toLowerCase()+' per categorie</h2><div class="vlak">'+(c.map(function(x){return '<div class="cat"><div><span>'+esc(x.naam)+'</span><b>'+eur(x.nu)+'</b></div><div class="balk"><u style="width:'+(x.nu/mx*100)+'%"></u></div></div>'}).join('')||'<p class="leeg">Nog geen kosten in deze maand.</p>')+'</div>'+jaarKaart()+'<p class="leeg">Ingelogd als '+esc(inst.mail||'jezelf')+'<br><button class="tekst" data-start="inst">Instellingen</button> &nbsp; <button class="tekst" data-start="uit">Uitloggen</button><br><small>Versie 4</small></p>';
 }
 function regel(x,s){
   var sub=[x.cat&&s==='kosten'?esc(x.cat):'',x.werk!==null&&x.begroot!==null&&x.werk!==x.begroot?'begroot '+eur(x.begroot):''].filter(String).join(' · ');
@@ -534,7 +534,12 @@ function maakJaar(jaar, schuldRijen, doelRijen) {
     MAANDEN.concat(['Schulden', 'Sparen', 'Jaaroverzicht', 'Instellingen', 'Berekening']).forEach(function (t) { if (!basis.sheets.some(function (s) { return s.properties.title === t; })) throw new Error('De tab "' + t + '" ontbreekt.'); });
     tot = basis.sheets.length * 2 + 4;
     return api(API.slice(0, -1), { properties: { title: 'Jaarbudget ' + jaar + ' (bezig)', locale: basis.properties.locale, timeZone: basis.properties.timeZone },
-      sheets: basis.sheets.map(function (s, i) { var p = Object.assign({}, s.properties); p.index = i; delete p.dataSourceSheetProperties; return { properties: p }; }) });
+      sheets: basis.sheets.map(function (s, i) { var p = Object.assign({}, s.properties); p.index = i; delete p.dataSourceSheetProperties;
+        /* Google weigert samengevoegde vakken over de rand van een vastgezette kolom of rij */
+        var gp = p.gridProperties = Object.assign({}, p.gridProperties);
+        [['frozenColumnCount', 'startColumnIndex', 'endColumnIndex'], ['frozenRowCount', 'startRowIndex', 'endRowIndex']].forEach(function (z) {
+          if (gp[z[0]] && (s.merges || []).some(function (x) { return (x[z[1]] || 0) < gp[z[0]] && x[z[2]] > gp[z[0]]; })) delete gp[z[0]];
+        }); return { properties: p }; }) });
   }).then(function (j) {
     nieuw = j.spreadsheetId; stap();
     return naElkaar(basis.sheets, function (s) {
@@ -544,10 +549,13 @@ function maakJaar(jaar, schuldRijen, doelRijen) {
         stap();
         var d = (g.sheets[0].data || [])[0] || {}, rijen = (d.rowData || []).map(function (r) { return { values: r.values || [] }; });
         vulNieuw(t, rijen, jaar, dec, schuldRijen, doelRijen);
+        var laatste = rijen.length;
+        while (laatste > 1 && !rijen[laatste - 1].values.some(function (c) { return c.userEnteredValue; })) laatste--;
+        rijen = rijen.slice(0, laatste);
         rijen = JSON.parse(JSON.stringify(rijen).split(inst.sheet).join(nieuw));
         var v = [];
         for (var i = 0; i < rijen.length; i += 60) v.push({ updateCells: { start: { sheetId: id, rowIndex: i, columnIndex: 0 }, rows: rijen.slice(i, i + 60), fields: 'userEnteredValue' + (reken ? '' : ',userEnteredFormat,dataValidation,textFormatRuns') } });
-        [['ROWS', d.rowMetadata], ['COLUMNS', d.columnMetadata]].forEach(function (q) {
+        [['ROWS', (d.rowMetadata || []).slice(0, laatste)], ['COLUMNS', d.columnMetadata]].forEach(function (q) {
           var a = q[1] || [], b = 0;
           for (var k = 1; k <= a.length; k++) if (k === a.length || a[k].pixelSize !== a[b].pixelSize || !!a[k].hiddenByUser !== !!a[b].hiddenByUser) {
             if (a[b].pixelSize) v.push({ updateDimensionProperties: { range: { sheetId: id, dimension: q[0], startIndex: b, endIndex: k }, properties: { pixelSize: a[b].pixelSize, hiddenByUser: !!a[b].hiddenByUser }, fields: 'pixelSize,hiddenByUser' } });
