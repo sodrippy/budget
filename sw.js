@@ -1,5 +1,5 @@
 /* Bewaart alleen het scherm van de app, nooit je gegevens */
-const NAAM = 'budget-4', DELEN = ['./', 'app.js', 'style.css', 'manifest.webmanifest', 'icon-192.png'];
+const NAAM = 'budget-5', DELEN = ['./', 'app.js', 'style.css', 'manifest.webmanifest', 'icon-192.png'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(NAAM).then(c => c.addAll(DELEN.map(x => new Request(x, { cache: 'reload' }))))); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('budget-') && x !== NAAM).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
