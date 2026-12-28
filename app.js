@@ -304,11 +304,13 @@ var BEREIK = { Jaaroverzicht: 'A1:P40', Schulden: 'A1:N36', Sparen: 'A1:K20', In
 function Mist(tab) { this.tab = tab; }
 function letter(k) { return String.fromCharCode(64 + k); }
 
-function haal(pad, optie) {
+function haal(pad, optie, poging) {
   optie = optie || {}; optie.cache = 'no-store';
   optie.headers = Object.assign({ Authorization: 'Bearer ' + inlog.token() }, optie.headers || {});
   return fetch(API + encodeURIComponent(inst.sheet) + pad, optie).then(function (r) {
     if (r.ok) return r.json();
+    /* Korte storing bij Google: nog twee keer proberen. Schrijven zet vaste waarden, dus dubbel kan geen kwaad. */
+    if (r.status >= 500 && (poging || 0) < 2) return new Promise(function (k) { setTimeout(k, 800 * ((poging || 0) + 1)); }).then(function () { return haal(pad, optie, (poging || 0) + 1); });
     return r.json().catch(function () { return {}; }).then(function (j) {
       var t = (j.error && j.error.message) || '';
       if (r.status === 401) { inlog.wis(); if (!$('dlg').open) setTimeout(function () { inloggen('Je inlog is verlopen. Log opnieuw in.'); }, 0); throw new Error('Je inlog is verlopen en dit is niet opgeslagen. Sluit de app en open hem opnieuw.'); }
@@ -437,7 +439,7 @@ function overzicht(){
   if(D.doelen.length)p.push([0,'Sparen: nog '+eur(som(D.doelen,'open'),0)+' te gaan.']);
   h+='<h2>Wat valt op</h2><div class="vlak">'+p.map(function(x){return '<div class="punt'+(x[0]?' let':'')+'">'+x[1]+'</div>'}).join('')+'</div>';
   var c=D.cats.filter(function(x){return x.nu>.005}).sort(function(a,b){return b.nu-a.nu}),mx=c.length?c[0].nu:1;
-  return h+'<h2>Kosten in '+MND[D.m].toLowerCase()+' per categorie</h2><div class="vlak">'+(c.map(function(x){return '<div class="cat"><div><span>'+esc(x.naam)+'</span><b>'+eur(x.nu)+'</b></div><div class="balk"><u style="width:'+(x.nu/mx*100)+'%"></u></div></div>'}).join('')||'<p class="leeg">Nog geen kosten in deze maand.</p>')+'</div>'+jaarKaart()+'<p class="leeg">Ingelogd als '+esc(inst.mail||'jezelf')+'<br><button class="tekst" data-start="inst">Instellingen</button> &nbsp; <button class="tekst" data-start="uit">Uitloggen</button><br><small>Versie 5</small></p>';
+  return h+'<h2>Kosten in '+MND[D.m].toLowerCase()+' per categorie</h2><div class="vlak">'+(c.map(function(x){return '<div class="cat"><div><span>'+esc(x.naam)+'</span><b>'+eur(x.nu)+'</b></div><div class="balk"><u style="width:'+(x.nu/mx*100)+'%"></u></div></div>'}).join('')||'<p class="leeg">Nog geen kosten in deze maand.</p>')+'</div>'+jaarKaart()+'<p class="leeg">Ingelogd als '+esc(inst.mail||'jezelf')+'<br><button class="tekst" data-start="inst">Instellingen</button> &nbsp; <button class="tekst" data-start="uit">Uitloggen</button><br><small>Versie 6</small></p>';
 }
 function regel(x,s){
   var sub=[x.cat&&s==='kosten'?esc(x.cat):'',x.werk!==null&&x.begroot!==null&&x.werk!==x.begroot?'begroot '+eur(x.begroot):''].filter(String).join(' · ');
