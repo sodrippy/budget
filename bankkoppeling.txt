@@ -1,0 +1,290 @@
+/* Budget-bankkoppeling
+   Haalt transacties op via Enable Banking (alleen lezen) en zet ze in je budget-spreadsheet.
+   Draait in je eigen Google-account. Je sleutel staat alleen in de scripteigenschappen van dit project. */
+var START_SHEET = 'SHEET_ID_HIER';
+var EB = 'https://api.enablebanking.com', EIGEN = null, boek = null;
+
+function tab_(naam) { var t = boek.getSheetByName(naam); if (!t) throw new Error('De tab "' + naam + '" ontbreekt.'); return t; }
+function props_() { return PropertiesService.getScriptProperties(); }
+function lijst_(k) { return JSON.parse(props_().getProperty(k) || '{}'); }
+
+/* ---- Enable Banking ---- */
+function b64_(x) { return Utilities.base64EncodeWebSafe(x).replace(/=+$/, ''); }
+function jwt_() {
+  var p = props_(), id = p.getProperty('APP_ID'), key = p.getProperty('SLEUTEL');
+  if (!id || !key) throw new Error('Vul eerst je Application ID en sleutel in.');
+  var nu = Math.floor(Date.now() / 1000);
+  var a = b64_(JSON.stringify({ typ: 'JWT', alg: 'RS256', kid: id })) + '.' + b64_(JSON.stringify({ iss: 'enablebanking.com', aud: 'api.enablebanking.com', iat: nu, exp: nu + 3000 }));
+  return a + '.' + b64_(Utilities.computeRsaSha256Signature(a, key));
+}
+function eb_(pad, body) {
+  var o = { method: body ? 'post' : 'get', headers: { Authorization: 'Bearer ' + jwt_() }, muteHttpExceptions: true };
+  if (body) { o.contentType = 'application/json'; o.payload = JSON.stringify(body); }
+  var r = UrlFetchApp.fetch(EB + pad, o), c = r.getResponseCode(), j = {};
+  try { j = JSON.parse(r.getContentText()); } catch (e) {}
+  if (c >= 200 && c < 300) return j;
+  var e = new Error('Enable Banking (' + c + '): ' + String(j.message || j.detail && JSON.stringify(j.detail) || j.error || 'onbekende fout').slice(0, 200));
+  e.code = String(j.error || ''); e.http = c; throw e;
+}
+
+/* ---- pagina om in te stellen ---- */
+function doGet(e) {
+  var q = (e && e.parameter) || {}, melding = '', goed = false;
+  if (q.code || q.error) {
+    try {
+      if (!q.state || q.state !== props_().getProperty('STATE')) throw new Error('Deze link is verlopen. Klik opnieuw op Koppelen.');
+      props_().deleteProperty('STATE');
+      if (q.error) throw new Error('Je bank gaf geen toestemming: ' + (q.error_description || q.error));
+      melding = koppelAf_(q.code); goed = true;
+    } catch (f) { melding = f.message; }
+  }
+  var t = PAGINA.replace('%MELDING%', function () { return melding ? '<p class="' + (goed ? 'goed' : 'fout') + '">' + esc_(melding) + '</p>' : ''; });
+  return HtmlService.createHtmlOutput(t).setTitle('Budget bankkoppeling').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+function esc_(s) { return String(s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
+function adres_() { return ScriptApp.getService().getUrl(); }
+function toestand() {
+  var p = props_(), s = lijst_('SESSIES');
+  return { adres: adres_(), app: p.getProperty('APP_ID') || '', sleutel: !!p.getProperty('SLEUTEL'), laatste: p.getProperty('LAATSTE') || '', melding: p.getProperty('MELDING') || '',
+    banken: Object.keys(s).map(function (k) { return { naam: k, tot: s[k].tot, rekeningen: s[k].rek.length }; }) };
+}
+function bewaarSleutel(id, pem) {
+  id = String(id || '').trim(); pem = String(pem || '').replace(/\r/g, '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(id)) throw new Error('Dat is geen geldig Application ID. Het ziet eruit als 1234abcd-12ab-34cd-56ef-1234567890ab.');
+  if (pem) {
+    if (pem.indexOf('BEGIN RSA PRIVATE KEY') >= 0) throw new Error('Deze sleutel heeft een ander formaat (PKCS#1). Maak in Enable Banking een nieuwe sleutel via de browser.');
+    if (pem.indexOf('-----BEGIN PRIVATE KEY-----') !== 0) throw new Error('Dit is niet het sleutelbestand. Kies het .pem-bestand dat je bij Enable Banking hebt gedownload.');
+    props_().setProperty('SLEUTEL', pem + '\n');
+  }
+  props_().setProperty('APP_ID', id);
+  eb_('/aspsps?country=NL');
+  return toestand();
+}
+function bankenLijst() {
+  return eb_('/aspsps?country=NL').aspsps.filter(function (x) { return !x.psu_types || x.psu_types.indexOf('personal') >= 0; }).map(function (x) { return x.name; }).sort();
+}
+function koppel(naam) {
+  var b = eb_('/aspsps?country=NL').aspsps.filter(function (x) { return x.name === naam; })[0];
+  if (!b) throw new Error('Deze bank staat niet in de lijst.');
+  var sec = Math.min(Number(b.maximum_consent_validity) || 90 * 86400, 180 * 86400) - 3600, state = Utilities.getUuid();
+  props_().setProperty('STATE', state); props_().setProperty('BEZIG', naam);
+  return eb_('/auth', { access: { valid_until: new Date(Date.now() + sec * 1000).toISOString() }, aspsp: { name: b.name, country: 'NL' }, state: state, redirect_url: adres_(), psu_type: 'personal' }).url;
+}
+function koppelAf_(code) {
+  var j = eb_('/sessions', { code: code }), s = lijst_('SESSIES'), naam = (j.aspsp && j.aspsp.name) || props_().getProperty('BEZIG') || 'Bank';
+  var rek = (j.accounts || []).filter(function (a) { return a && a.uid; }).map(function (a) { return { uid: a.uid, hash: a.identification_hash || a.uid, valuta: a.currency || 'EUR', iban: (a.account_id && a.account_id.iban) || '' }; });
+  if (!rek.length) throw new Error('Er kwamen geen rekeningen terug. Koppel ze eerst in het Control Panel van Enable Banking via "Link accounts".');
+  s[naam] = { id: j.session_id, tot: (j.access && j.access.valid_until) || '', rek: rek };
+  props_().setProperty('SESSIES', JSON.stringify(s));
+  if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'ophalen'; })) ScriptApp.newTrigger('ophalen').timeBased().everyHours(8).create();
+  try { return naam + ' is gekoppeld. ' + ophalen(); } catch (e) { return naam + ' is gekoppeld, maar het ophalen lukte nog niet: ' + e.message; }
+}
+function ontkoppel(naam) {
+  var s = lijst_('SESSIES'); if (!s[naam]) return toestand();
+  try { UrlFetchApp.fetch(EB + '/sessions/' + s[naam].id, { method: 'delete', headers: { Authorization: 'Bearer ' + jwt_() }, muteHttpExceptions: true }); } catch (e) {}
+  delete s[naam]; props_().setProperty('SESSIES', JSON.stringify(s));
+  if (!Object.keys(s).length) ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  return toestand();
+}
+
+/* ---- ophalen: draait vanzelf elke 8 uur ---- */
+function jaren_() {
+  var start = SpreadsheetApp.openById(START_SHEET), t = start.getSheetByName('Instellingen'), uit = {};
+  t.getRange('B18:C30').getValues().forEach(function (x) { if (Number(x[0]) >= 2000 && /^[\w-]{20,}$/.test(x[1])) uit[Number(x[0])] = String(x[1]); });
+  uit[Number(t.getRange('B4').getValue())] = START_SHEET;
+  return uit;
+}
+function dag_(d) { return Utilities.formatDate(d, 'Europe/Amsterdam', 'yyyy-MM-dd'); }
+function ophalen() {
+  var slot = LockService.getScriptLock(); if (!slot.tryLock(1000)) return 'Er wordt al opgehaald.';
+  try {
+    var s = lijst_('SESSIES'), J = jaren_(), eerste = Math.min.apply(null, Object.keys(J).map(Number)), fouten = [], alles = [], nu = new Date();
+    EIGEN = {}; Object.keys(s).forEach(function (k) { s[k].rek.forEach(function (r) { if (r.iban) EIGEN[r.iban] = 1; }); });
+    Object.keys(s).forEach(function (k) {
+      s[k].rek.forEach(function (r) {
+        if (r.valuta !== 'EUR') return;
+        /* Eerste keer 60 dagen terug, daarna steeds 14 dagen overlap */
+        var van = dag_(new Date(nu.getTime() - (r.klaar ? 14 : 60) * 864e5));
+        try { alles = alles.concat(transacties_(k, r, van)); r.klaar = true; }
+        catch (e) {
+          if (/EXPIRED|CLOSED|REVOKED/i.test(e.code)) fouten.push('De toestemming voor ' + k + ' is verlopen. Koppel de bank opnieuw.');
+          else if (e.http === 429) fouten.push(k + ' is vandaag te vaak opgevraagd. Het lukt later vanzelf weer.');
+          else fouten.push(k + ': ' + e.message);
+        }
+      });
+    });
+    props_().setProperty('SESSIES', JSON.stringify(s));
+    boek = SpreadsheetApp.openById(J[nu.getFullYear()] || START_SHEET);
+    var per = bankPeriode_(), hier = bankMaand_(bankVandaag_(), per);
+    alles.forEach(function (x) { x.bj = bankMaand_(x.datum, per).jaar; });
+    var tel = 0, klok = Utilities.formatDate(nu, 'Europe/Amsterdam', 'dd-MM-yyyy HH:mm'), melding = fouten.filter(function (x, i) { return fouten.indexOf(x) === i; }).join(' ');
+    Object.keys(J).sort().forEach(function (j) {
+      var mijn = alles.filter(function (x) { var y = x.bj; return y === Number(j) || (y < eerste && Number(j) === eerste); });
+      if (Number(j) !== eerste && !mijn.length && Number(j) !== hier.jaar) return;
+      boek = SpreadsheetApp.openById(J[j]); tabs_(J, Number(j)); tel += bijschrijven_(mijn);
+      var mnd = []; for (var m = 0; m < 12; m++) { var nr = Number(j) * 12 + m; if (nr <= hier.n + 1 && nr >= hier.n - 3) mnd.push(m); }
+      if (mnd.length) bankVerwerk_(mnd);
+      var tot = Object.keys(s).map(function (k) { return s[k].tot; }).filter(String).sort()[0] || '';
+      tab_('Bankstatus').getRange(2, 1, 4, 2).setValues([['Laatste', klok], ['Banken', Object.keys(s).join(', ')], ['Toestemming tot', tot], ['Melding', melding]]);
+    });
+    props_().setProperty('LAATSTE', klok); props_().setProperty('MELDING', melding);
+    if (melding) return tel + ' nieuwe betalingen. ' + melding;
+    return tel === 0 ? 'Er zijn geen nieuwe betalingen.' : tel === 1 ? 'Er is 1 nieuwe betaling opgehaald.' : 'Er zijn ' + tel + ' nieuwe betalingen opgehaald.';
+  } finally { slot.releaseLock(); }
+}
+function transacties_(bank, r, van) {
+  var uit = [], ck = '', n = 0, gezien = {};
+  do {
+    var j = eb_('/accounts/' + encodeURIComponent(r.uid) + '/transactions?date_from=' + van + (ck ? '&continuation_key=' + encodeURIComponent(ck) : ''));
+    (j.transactions || []).forEach(function (t) {
+      if (t.status && t.status !== 'BOOK') return;
+      var b = t.transaction_amount || {}, bedrag = Math.abs(Number(b.amount)), af = t.credit_debit_indicator === 'DBIT';
+      if (!isFinite(bedrag) || !bedrag || (b.currency && b.currency !== 'EUR')) return;
+      var datum = String(t.booking_date || t.transaction_date || t.value_date || '').slice(0, 10); if (!/^\d{4}-\d\d-\d\d$/.test(datum)) return;
+      var ander = (af ? t.creditor : t.debtor) || {}, rek = (af ? t.creditor_account : t.debtor_account) || {};
+      var oms = (t.remittance_information || []).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(), soort = (t.bank_transaction_code && t.bank_transaction_code.description) || '';
+      var naam = String(ander.name || oms || soort || 'Onbekend').trim();
+      var kern = t.entry_reference ? 'r' + t.entry_reference : [datum, af ? 'D' : 'C', b.amount, naam, oms].join('|');
+      gezien[kern] = (gezien[kern] || 0) + 1; if (t.entry_reference && gezien[kern] > 1) return;
+      var id = b64_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, r.hash + '|' + kern + '|' + gezien[kern], Utilities.Charset.UTF_8)).slice(0, 22);
+      uit.push({ id: id, datum: datum, bedrag: af ? -bedrag : bedrag, naam: tekst_(naam, 60), oms: tekst_(oms, 180), bank: bank, eigen: !!(rek.iban && EIGEN[rek.iban]), sleutel: bankSleutel_(naam) || bankSleutel_(oms) });
+    });
+    ck = j.continuation_key || '';
+  } while (ck && ++n < 40);
+  return uit;
+}
+/* Rekeningnummers komen niet in de spreadsheet */
+function tekst_(s, n) { return String(s).replace(/\b[A-Z]{2}\d{2}\s?(?:[A-Z0-9]{4}\s?){2,7}[A-Z0-9]{0,4}\b/g, '[rekening]').replace(/^[=+@'-]+/, '').slice(0, n); }
+
+function tabs_(J, jaar) {
+  if (boek.getSheetByName('Bankstatus')) return;
+  function maak(naam, rijen, kop, breed) {
+    var t = boek.getSheetByName(naam) || boek.insertSheet(naam, boek.getSheets().length);
+    if (t.getMaxRows() < rijen) t.insertRowsAfter(t.getMaxRows(), rijen - t.getMaxRows());
+    t.getRange(1, 1, 1, kop.length).setValues([kop]).setFontWeight('bold').setBackground('#0F4C5C').setFontColor('#FFFFFF');
+    t.setFrozenRows(1); breed.forEach(function (b, i) { t.setColumnWidth(i + 1, b); });
+    return t;
+  }
+  var t = maak('Transacties', BANKMAX + 1, ['Nummer', 'Datum', 'Bedrag', 'Naam', 'Omschrijving', 'Bank', 'Hoort bij', 'Herkenning'], [90, 90, 90, 200, 320, 90, 180, 150]);
+  t.getRange(2, 1, BANKMAX, 2).setNumberFormat('@'); t.getRange(2, 4, BANKMAX, 5).setNumberFormat('@'); t.getRange(2, 3, BANKMAX, 1).setNumberFormat('#,##0.00');
+  var r = maak('Bankregels', REGELMAX + 1, ['Herkenning', 'Af of bij', 'Hoort bij'], [200, 90, 200]);
+  r.getRange(2, 1, REGELMAX, 3).setNumberFormat('@');
+  /* Nieuw jaar: neem de regels van vorig jaar over */
+  if (J[jaar - 1]) { var v = SpreadsheetApp.openById(J[jaar - 1]).getSheetByName('Bankregels'); if (v) r.getRange(2, 1, REGELMAX, 3).setValues(v.getRange(2, 1, REGELMAX, 3).getValues()); }
+  var s = maak('Bankstatus', MARKMAX + 1, ['Status', 'Waarde', '', '', 'Maand', 'Soort', 'Post', 'Door bank ingevuld'], [130, 260, 20, 20, 70, 80, 180, 130]);
+  s.getRange(2, 1, MARKMAX, 2).setNumberFormat('@'); s.getRange(2, 6, MARKMAX, 2).setNumberFormat('@');
+}
+function bijschrijven_(nieuw) {
+  var oud = bankLees_(), weet = {}; oud.forEach(function (x) { weet[x.id] = 1; });
+  var R = bankRegels_().filter(function (r) { return r.sleutel; });
+  var rijen = nieuw.filter(function (x) { if (weet[x.id]) return false; weet[x.id] = 1; return true; }).sort(function (a, b) { return a.datum < b.datum ? -1 : 1; }).map(function (x) {
+    var r = R.filter(function (y) { return y.sleutel === x.sleutel && y.kant === bankKant_(x); })[0];
+    return [x.id, x.datum, x.bedrag, x.naam, x.oms, x.bank, x.eigen ? 'negeer' : r ? r.koppel : '', x.sleutel];
+  });
+  var plek = oud.length ? oud[oud.length - 1].rij + 1 : 2;
+  if (plek + rijen.length > BANKMAX + 1) throw new Error('De tab Transacties is vol.');
+  if (rijen.length) tab_('Transacties').getRange(plek, 1, rijen.length, 8).setValues(rijen);
+  return rijen.length;
+}
+
+const MAANDEN = ['Januari','Februari','Maart','April','Mei','Juni','Juli','Augustus','September','Oktober','November','December'];
+const BLOK = { kosten: { van: 26, tot: 60 }, inkomen: { van: 12, tot: 18 } };
+function getal_(v) { return typeof v === 'number' && isFinite(v) ? v : 0; }
+function zet_(cel, v) { if (v === '') cel.clearContent(); else cel.setValue(v); }
+function blad_(k, b) {
+  const g = tab_(MAANDEN[k]).getRange(b.van, 1, b.tot - b.van + 1, 4);
+  return { v: g.getValues(), f: g.getFormulas() };
+}
+function vastzetten_(m, b, r) {
+  if (m >= 11) return;
+  const x = blad_(m + 1, b), i = r - b.van, t = tab_(MAANDEN[m + 1]);
+  [0, 1, 2].forEach(function (c) { if (x.f[i][c]) zet_(t.getRange(r, c + 1), x.v[i][c]); });
+}
+/* ---- banktransacties verwerken: zelfde code in de app en in het bankscript ---- */
+var BANKMAX = 4000, REGELMAX = 500, MARKMAX = 600;
+function bankSleutel_(s) { return String(s).toLowerCase().replace(/[^a-z\u00c0-\u024f ]+/g, ' ').split(' ').filter(function (x) { return x.length > 1; }).slice(0, 3).join(' '); }
+function bankLees_() {
+  var v = tab_('Transacties').getRange(2, 1, BANKMAX, 8).getValues(), uit = [];
+  for (var i = 0; i < v.length; i++) if (v[i][0] !== '') uit.push({ rij: i + 2, id: String(v[i][0]), datum: String(v[i][1]), bedrag: getal_(v[i][2]), naam: String(v[i][3]), oms: String(v[i][4]), bank: String(v[i][5]), koppel: String(v[i][6]), sleutel: String(v[i][7]) });
+  return uit;
+}
+function bankRegels_() {
+  return tab_('Bankregels').getRange(2, 1, REGELMAX, 3).getValues().map(function (x, i) { return { rij: i + 2, sleutel: String(x[0]), kant: String(x[1]), koppel: String(x[2]) }; });
+}
+/* Budgetmaand: loopt bijvoorbeeld van de 22e tot en met de 21e */
+function bankPeriode_() {
+  var v = tab_('Instellingen').getRange('B33:B34').getValues(), d = Number(v[0][0]);
+  return { dag: d >= 2 && d <= 28 && d % 1 === 0 ? d : 1, telt: v[1][0] === 'dezelfde' ? 'dezelfde' : 'volgende' };
+}
+/* Datum (jjjj-mm-dd) naar budgetjaar en maand (0 = januari) */
+function bankMaand_(datum, p) {
+  var n = Number(datum.slice(0, 4)) * 12 + Number(datum.slice(5, 7)) - 1, d = Number(datum.slice(8, 10));
+  if (p.dag > 1) n += p.telt === 'volgende' ? (d >= p.dag ? 1 : 0) : (d >= p.dag ? 0 : -1);
+  return { n: n, jaar: Math.floor(n / 12), m: n % 12 };
+}
+function bankVandaag_() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+function bankKant_(x) { return x.bedrag < 0 ? 'uit' : 'in'; }
+function bankVerwerk_(maanden) {
+  var jaar = String(tab_('Instellingen').getRange('B4').getValue()), tx = bankLees_(), per = bankPeriode_(), nu = bankMaand_(bankVandaag_(), per).n;
+  tx.forEach(function (x) { x.bm = bankMaand_(x.datum, per).n; });
+  var mt = tab_('Bankstatus').getRange(2, 5, MARKMAX, 4), merk = {}, anders = false;
+  mt.getValues().forEach(function (x) { if (x[0] !== '') merk[x[0] + '|' + x[1] + '|' + x[2]] = x[3]; });
+  maanden.forEach(function (m) {
+    var pre = Number(jaar) * 12 + m, som = {}, t = tab_(MAANDEN[m]), voorbij = nu > pre;
+    tx.forEach(function (x) { if (x.bm === pre && /^(kosten|inkomen):/.test(x.koppel)) som[x.koppel] = (som[x.koppel] || 0) + x.bedrag; });
+    ['kosten', 'inkomen'].forEach(function (soort) {
+      var b = BLOK[soort], v = t.getRange(b.van, 1, b.tot - b.van + 1, 5).getValues(), gehad = {};
+      v.forEach(function (x, i) {
+        var naam = String(x[0]), k = soort + ':' + naam, mk = (m + 1) + '|' + soort + '|' + naam, r = b.van + i;
+        if (!naam || gehad[naam]) return; gehad[naam] = true;
+        var heeft = som.hasOwnProperty(k), was = merk.hasOwnProperty(mk);
+        if (!heeft && !was) return;
+        var S = Math.round((soort === 'kosten' ? -1 : 1) * (som[k] || 0) * 100) / 100, B = x[2], D = x[3];
+        /* Zelf ingevuld? Dan blijft de app eraf. */
+        if (D !== '' && D !== S && !(was && D === merk[mk])) return;
+        var af = heeft && (voorbij || B === '' || B <= 0 || S >= B * .9);
+        if (af) {
+          if (D !== S) t.getRange(r, 4).setValue(S);
+          if (soort === 'kosten' && x[4] !== true) t.getRange(r, 5).setValue(true);
+          if (merk[mk] !== S) { merk[mk] = S; anders = true; }
+        } else if (was) {
+          t.getRange(r, 4).clearContent(); if (soort === 'kosten') t.getRange(r, 5).setValue(false);
+          delete merk[mk]; anders = true;
+        }
+      });
+    });
+  });
+  if (anders) {
+    var rijen = Object.keys(merk).slice(-MARKMAX).map(function (k) { var p = k.split('|'); return [Number(p[0]), p[1], p.slice(2).join('|'), merk[k]]; });
+    while (rijen.length < MARKMAX) rijen.push(['', '', '', '']);
+    mt.setValues(rijen);
+  }
+}
+
+var PAGINA = String.raw`<!DOCTYPE html><html lang="nl"><head><meta charset="utf-8"><base target="_top"><style>
+:root{--bg:#F1F5F4;--v:#fff;--i:#12292F;--z:#5B6F74;--l:#DCE5E4;--d:#0F4C5C;--g:#1F7A6C;--gz:#DDF0EB;--r:#B8432C;--rz:#FBE9E4}
+@media(prefers-color-scheme:dark){:root{--bg:#0D1A1E;--v:#15272C;--i:#E6F0EF;--z:#9CB1B4;--l:#26393E;--d:#14606F;--g:#5CC7B5;--gz:#17393A;--r:#F0917A;--rz:#3A231F;color-scheme:dark}}
+*{box-sizing:border-box;margin:0}body{font:16px/1.5 Roboto,system-ui,sans-serif;background:var(--bg);color:var(--i);padding:20px 16px 60px}main{max-width:620px;margin:auto}h1{font-size:26px;margin-bottom:18px}
+section{background:var(--v);border:1px solid var(--l);border-radius:14px;padding:18px;margin-bottom:14px}h2{font-size:17px;margin-bottom:8px}p{margin-bottom:10px}small{color:var(--z)}
+label{display:block;font-size:14px;font-weight:500;margin:10px 0 4px}input,select{width:100%;min-height:48px;padding:10px 12px;border:1px solid var(--l);border-radius:10px;background:var(--bg);color:inherit;font:inherit}
+button{min-height:48px;padding:10px 18px;border:0;border-radius:10px;background:var(--d);color:#fff;font:600 16px Roboto,system-ui,sans-serif;margin-top:12px;cursor:pointer}button.licht{background:var(--gz);color:var(--g)}button:disabled{opacity:.5}
+code{display:block;background:var(--bg);border-radius:10px;padding:12px;font-size:13px;overflow-wrap:anywhere;user-select:all}.goed,.fout{padding:14px;border-radius:12px;font-weight:500;background:var(--gz);color:var(--g)}.fout{background:var(--rz);color:var(--r)}[hidden]{display:none}
+.rek{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid var(--l);padding:8px 0}.rek button{margin:0}
+</style></head><body><main><h1>Bankkoppeling</h1>%MELDING%<p id="m" hidden role="status"></p>
+<section><h2>1. Adres van deze koppeling</h2><p><small>Vul dit in bij Enable Banking als Allowed Redirect URL.</small></p><code id="a">Laden…</code></section>
+<section><h2>2. Sleutel van Enable Banking</h2><p id="ks"><small>Nog niet ingevuld.</small></p><label for="id">Application ID</label><input id="id" autocomplete="off" spellcheck="false"><label for="pem">Sleutelbestand (.pem)</label><input id="pem" type="file" accept=".pem,.key,text/plain"><button id="b1">Opslaan en testen</button><p style="margin:10px 0 0"><small>De sleutel blijft in dit script, in je eigen Google-account. Stuur het bestand naar niemand.</small></p></section>
+<section><h2>3. Bank koppelen</h2><div id="lijst"></div><div id="kop" hidden><label for="bank">Bank</label><select id="bank"></select><button id="b2">Koppelen</button> <button id="b3" class="licht" hidden>Nu ophalen</button><p id="ga" hidden style="margin-top:14px"></p><p style="margin:10px 0 0"><small id="lt"></small></p></div></section>
+</main><script>
+var $=function(i){return document.getElementById(i)};
+function zeg(t,f){$('m').textContent=t;$('m').className=f?'fout':'goed';$('m').hidden=!t;if(t)scrollTo(0,0)}
+function doe(k,fn,a,ok){k.forEach(function(b){b.disabled=true});var g=google.script.run.withSuccessHandler(function(x){k.forEach(function(b){b.disabled=false});ok(x)}).withFailureHandler(function(e){k.forEach(function(b){b.disabled=false});zeg(String(e.message).replace(/^(Error|Exception): */,''),true)});g[fn].apply(g,a)}
+function toon(s){$('a').textContent=s.adres;$('id').value=s.app;$('ks').innerHTML=s.sleutel?'<small>Sleutel is opgeslagen.</small>':'<small>Nog niet ingevuld.</small>';$('lijst').textContent='';
+ s.banken.forEach(function(b){var d=document.createElement('div');d.className='rek';var t=document.createElement('span');t.textContent=b.naam+', '+b.rekeningen+(b.rekeningen===1?' rekening':' rekeningen')+(b.tot?', toestemming tot '+new Date(b.tot).toLocaleDateString('nl-NL'):'');var k=document.createElement('button');k.className='licht';k.textContent='Ontkoppelen';k.onclick=function(){if(k.dataset.z)doe([k],'ontkoppel',[b.naam],toon);else{k.dataset.z=1;k.textContent='Zeker weten?'}};d.appendChild(t);d.appendChild(k);$('lijst').appendChild(d)});
+ $('b3').hidden=!s.banken.length;$('lt').textContent=s.laatste?'Laatst opgehaald: '+s.laatste+(s.melding?'. '+s.melding:''):'';$('kop').hidden=!(s.app&&s.sleutel);
+ if(s.app&&s.sleutel&&!$('bank').options.length)doe([],'bankenLijst',[],function(l){l.forEach(function(n){var o=document.createElement('option');o.textContent=n;if(/^revolut$/i.test(n))o.selected=true;$('bank').appendChild(o)})})}
+$('b1').onclick=function(){var f=$('pem').files[0];function ga(t){doe([$('b1')],'bewaarSleutel',[$('id').value,t],function(s){$('pem').value='';toon(s);zeg('De sleutel werkt. Je kunt nu je bank koppelen.')})}if(!f)return ga('');var r=new FileReader();r.onload=function(){ga(r.result)};r.readAsText(f)};
+$('b2').onclick=function(){zeg('');doe([$('b2')],'koppel',[$('bank').value],function(u){if(!/^https:\/\//.test(u))return zeg('Er kwam geen geldige link terug.',true);var a=document.createElement('a');a.href=u;a.target='_top';a.textContent='Ga verder naar '+$('bank').value;a.style.cssText='display:inline-block;background:var(--d);color:#fff;padding:12px 18px;border-radius:10px;font-weight:600;text-decoration:none';$('ga').textContent='';$('ga').appendChild(a);$('ga').hidden=false})};
+$('b3').onclick=function(){doe([$('b3')],'ophalen',[],function(t){zeg(t);doe([],'toestand',[],toon)})};
+doe([],'toestand',[],toon);
+</script></body></html>
+`;
